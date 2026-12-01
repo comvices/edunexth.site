@@ -84,11 +84,31 @@ const ORDERS_STORAGE_KEY = 'edunext_orders_v2';
 const CART_STORAGE_KEY = 'edunext_cart_v2';
 const LICENSES_STORAGE_KEY = 'edunext_licenses_v2';
 
+function isAdminLocation(): boolean {
+  if (typeof window === 'undefined') return false;
+  const pathname = window.location.pathname.toLowerCase();
+  const hash = window.location.hash.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  return (
+    pathname === '/admin' ||
+    pathname.startsWith('/admin/') ||
+    hash === '#admin' ||
+    params.get('admin') === '1' ||
+    params.get('page') === 'admin'
+  );
+}
+
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
-  const [viewMode, setViewMode] = useState<'storefront' | 'admin'>('storefront');
+  const [viewMode, setViewMode] = useState<'storefront' | 'admin'>(() =>
+    isAdminLocation() ? 'admin' : 'storefront'
+  );
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminUsername, setAdminUsername] = useState<string | null>(null);
+  const [googleAuthError, setGoogleAuthError] = useState<{
+    code: string;
+    message: string;
+  } | null>(null);
   const [firestoreProducts, setFirestoreProducts] = useState<WebAppProduct[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<AppCategory>('ทั้งหมด');
   const [searchQuery, setSearchQuery] = useState('');
@@ -146,6 +166,7 @@ export default function App() {
       }
 
       if (currentUser) {
+        setGoogleAuthError(null);
         try {
           await upsertUserProfile(currentUser);
         } catch (err) {
@@ -165,9 +186,15 @@ export default function App() {
       (errMsg) => console.error('Products sync error:', errMsg)
     );
 
+    const handlePopState = () => {
+      setViewMode(isAdminLocation() ? 'admin' : 'storefront');
+    };
+    window.addEventListener('popstate', handlePopState);
+
     return () => {
       unsubAuth();
       unsubProducts();
+      window.removeEventListener('popstate', handlePopState);
       if (unsubFirestore) unsubFirestore();
     };
   }, []);
@@ -200,19 +227,48 @@ export default function App() {
     }
   }, [activeLicenses, user]);
 
+  const navigateViewMode = (mode: 'storefront' | 'admin') => {
+    setViewMode(mode);
+    if (typeof window !== 'undefined') {
+      const nextUrl = mode === 'admin' ? '/admin' : '/';
+      if (window.location.pathname !== nextUrl) {
+        window.history.pushState({ viewMode: mode }, '', nextUrl);
+      }
+    }
+  };
+
   const handleGoogleSignIn = async () => {
+    setGoogleAuthError(null);
     try {
       await signInWithPopup(auth, googleAuthProvider);
       showToast('เข้าสู่ระบบด้วย Google สำเร็จ');
-    } catch (err) {
+    } catch (err: unknown) {
       console.error('Google sign-in failed:', err);
-      showToast('ไม่สามารถเข้าสู่ระบบ Google ได้ กรุณาลองใหม่');
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : 'unknown';
+
+      let message = 'ไม่สามารถเข้าสู่ระบบ Google ได้ กรุณาลองใหม่อีกครั้ง';
+      if (code === 'auth/unauthorized-domain') {
+        message = `โดเมน "${window.location.hostname}" ยังไม่ได้รับอนุญาตใน Firebase Authentication (auth/unauthorized-domain)`;
+      } else if (code === 'auth/popup-blocked') {
+        message = 'เบราว์เซอร์บล็อกหน้าต่างเข้าสู่ระบบ Google กรุณาอนุญาต Pop-up สำหรับโดเมนนี้แล้วลองใหม่';
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        message = 'หน้าต่างเข้าสู่ระบบ Google ถูกปิดก่อนเสร็จสิ้น กรุณากดลองใหม่อีกครั้ง';
+      } else if (code === 'auth/operation-not-allowed') {
+        message = 'ยังไม่ได้เปิดใช้งาน Google Sign-In ใน Firebase Authentication';
+      }
+
+      setGoogleAuthError({ code, message });
+      showToast(message);
     }
   };
 
   const handleGoogleSignOut = async () => {
     try {
       await signOut(auth);
+      setGoogleAuthError(null);
       setOrders([]);
       setActiveLicenses([]);
       showToast('ออกจากระบบเรียบร้อยแล้ว');
@@ -456,6 +512,7 @@ export default function App() {
         user={user}
         adminToken={adminToken}
         adminUsername={adminUsername}
+        googleAuthError={googleAuthError}
         firestoreProducts={firestoreProducts}
         onAdminAuthSuccess={(token, username) => {
           setAdminToken(token);
@@ -464,7 +521,8 @@ export default function App() {
         onAdminSignOut={handleAdminSignOut}
         onSignIn={handleGoogleSignIn}
         onSignOut={handleGoogleSignOut}
-        onBackToStore={() => setViewMode('storefront')}
+        onClearGoogleAuthError={() => setGoogleAuthError(null)}
+        onBackToStore={() => navigateViewMode('storefront')}
       />
     );
   }
@@ -477,7 +535,7 @@ export default function App() {
         onOpenCart={() => setIsCartOpen(true)}
         onOpenRenewal={() => openRenewalModal()}
         onOpenOrders={() => setIsOrdersOpen(true)}
-        onOpenAdmin={() => setViewMode('admin')}
+        onOpenAdmin={() => navigateViewMode('admin')}
       />
 
       {/* Mobile Secondary Quick Nav Strip */}
@@ -508,7 +566,7 @@ export default function App() {
         </button>
         <button
           type="button"
-          onClick={() => setViewMode('admin')}
+          onClick={() => navigateViewMode('admin')}
           className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 hover:text-slate-900 cursor-pointer"
         >
           <LogIn className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
@@ -1085,7 +1143,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setViewMode('admin')}
+              onClick={() => navigateViewMode('admin')}
               className="hover:text-slate-900 cursor-pointer"
             >
               เข้าสู่ระบบ

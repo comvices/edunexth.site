@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
 
 dotenv.config();
 
@@ -113,7 +113,10 @@ function getClientIp(req: Request): string {
   if (typeof fwd === 'string' && fwd.length > 0) {
     return fwd.split(',')[0].trim();
   }
-  return req.socket.remoteAddress || 'unknown';
+  if (Array.isArray(fwd) && fwd.length > 0) {
+    return fwd[0].split(',')[0].trim();
+  }
+  return req.ip || req.socket.remoteAddress || 'unknown';
 }
 
 function isRateLimited(ip: string): boolean {
@@ -142,6 +145,7 @@ function clearFailedAttempts(ip: string): void {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '16kb' }));
 
@@ -270,7 +274,12 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  const isProduction =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.npm_lifecycle_event === 'start' &&
+      fs.existsSync(path.resolve(__dirname, 'dist', 'index.html')));
+
+  if (!isProduction) {
     const { createServer } = await import('vite');
     const vite = await createServer({
       server: { middlewareMode: true },

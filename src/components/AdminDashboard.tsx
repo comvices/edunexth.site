@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Copy,
   Edit3,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -26,6 +27,7 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { SUBSCRIPTION_PLANS, WEB_APP_PRODUCTS } from '../data/apps';
 import {
   OWNER_ADMIN_EMAIL,
@@ -55,11 +57,13 @@ interface AdminDashboardProps {
   user: User | null;
   adminToken: string | null;
   adminUsername: string | null;
+  googleAuthError: { code: string; message: string } | null;
   firestoreProducts: WebAppProduct[];
   onAdminAuthSuccess: (token: string, username: string) => void;
   onAdminSignOut: () => Promise<void>;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
+  onClearGoogleAuthError: () => void;
   onBackToStore: () => void;
 }
 
@@ -74,14 +78,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   user,
   adminToken,
   adminUsername,
+  googleAuthError,
   firestoreProducts,
   onAdminAuthSuccess,
   onAdminSignOut,
   onSignIn,
   onSignOut,
+  onClearGoogleAuthError,
   onBackToStore,
 }) => {
   const [authStatusLoading, setAuthStatusLoading] = useState(true);
+  const [backendAvailable, setBackendAvailable] = useState<boolean | null>(null);
   const [authMode, setAuthMode] = useState<'env' | 'claimed' | 'unclaimed'>('env');
   const [loginUsername, setLoginUsername] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
@@ -134,6 +141,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [confirmDeleteProdId, setConfirmDeleteProdId] = useState<string | null>(null);
 
   const firestoreAuthorized = isOwnerAdmin(user);
+  const isAuthenticated =
+    backendAvailable === true
+      ? Boolean(adminToken)
+      : backendAvailable === false
+      ? firestoreAuthorized
+      : false;
   const activeCatalog = firestoreProducts.length > 0 ? firestoreProducts : WEB_APP_PRODUCTS;
 
   const notify = (msg: string) => {
@@ -143,25 +156,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const onAdminSignOutRef = useRef(onAdminSignOut);
   onAdminSignOutRef.current = onAdminSignOut;
+  const initialTokenRef = useRef(adminToken);
 
   useEffect(() => {
     let active = true;
+    const tokenAtMount = initialTokenRef.current;
     setAuthStatusLoading(true);
     fetch('/api/admin/status', {
-      headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : undefined,
+      headers: tokenAtMount ? { Authorization: `Bearer ${tokenAtMount}` } : undefined,
     })
-      .then((res) => res.json())
+      .then(async (res) => {
+        const contentType = res.headers.get('content-type') || '';
+        if (!res.ok || !contentType.includes('application/json')) {
+          throw new Error('backend_unavailable');
+        }
+        return res.json();
+      })
       .then((data) => {
         if (!active) return;
-        if (data.mode === 'env' || data.mode === 'claimed' || data.mode === 'unclaimed') {
+        if (
+          data &&
+          (data.mode === 'env' || data.mode === 'claimed' || data.mode === 'unclaimed')
+        ) {
+          setBackendAvailable(true);
           setAuthMode(data.mode);
-        }
-        if (adminToken && data.authenticated === false) {
-          onAdminSignOutRef.current();
+          if (tokenAtMount && data.authenticated === false) {
+            onAdminSignOutRef.current();
+          }
+        } else {
+          setBackendAvailable(false);
         }
       })
       .catch(() => {
-        if (active) setAuthMode('env');
+        if (active) {
+          setBackendAvailable(false);
+        }
       })
       .finally(() => {
         if (active) setAuthStatusLoading(false);
@@ -170,10 +199,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return () => {
       active = false;
     };
-  }, [adminToken]);
+  }, []);
 
   useEffect(() => {
-    if (!adminToken || !firestoreAuthorized) {
+    if (!isAuthenticated || !firestoreAuthorized) {
       setOrders([]);
       setLicenses([]);
       setUsers([]);
@@ -189,7 +218,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
 
     return () => unsub();
-  }, [adminToken, firestoreAuthorized]);
+  }, [isAuthenticated, firestoreAuthorized]);
 
   const handleCredentialSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -222,6 +251,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           password: loginPassword,
         }),
       });
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setBackendAvailable(false);
+        setAuthFormError('โฮสต์นี้ไม่ได้รันเซิร์ฟเวอร์ตรวจสอบรหัสผ่าน กรุณาเข้าสู่ระบบด้วยบัญชี Google เจ้าของด้านล่าง');
+        return;
+      }
       const data = await response.json();
       if (!response.ok) {
         setAuthFormError(data.error || 'ไม่สามารถเข้าสู่ระบบได้ กรุณาลองใหม่อีกครั้ง');
@@ -232,10 +267,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (data.mode) setAuthMode(data.mode);
       onAdminAuthSuccess(data.token, data.username);
     } catch {
-      setAuthFormError('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ตรวจสอบสิทธิ์ได้');
+      setAuthFormError('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ตรวจสอบสิทธิ์ได้ กรุณาตรวจสอบว่าเซิร์ฟเวอร์ทำงานอยู่');
     } finally {
       setAuthSubmitting(false);
     }
+  };
+
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : 'edunext.site';
+  const firebaseAuthConsoleUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+
+  const handleDashboardLogout = async () => {
+    if (backendAvailable === false) {
+      await onSignOut();
+      return;
+    }
+    await onAdminSignOut();
   };
 
   const metrics = useMemo(() => {
@@ -548,8 +594,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     { id: 'catalog', label: 'จัดการเว็บแอป', icon: Layers },
   ];
 
-  // Username & Password Gate
-  if (!adminToken) {
+  // Admin Authentication Gate (Node Server Username/Password OR Verified Owner Google Auth on static domains)
+  if (!isAuthenticated) {
     return (
       <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
         <header className="bg-white border-b border-slate-200 px-4 sm:px-8 h-16 flex items-center justify-between">
@@ -575,12 +621,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <ShieldCheck className="w-6 h-6" />
               </div>
               <h1 className="text-lg font-bold text-slate-900">
-                {authMode === 'unclaimed'
+                {backendAvailable === false
+                  ? 'เข้าสู่ระบบผู้ดูแลด้วยบัญชีเจ้าของ'
+                  : authMode === 'unclaimed'
                   ? 'ตั้งค่าบัญชีเข้าสู่ระบบหลังบ้านครั้งแรก'
                   : 'เข้าสู่ระบบจัดการ edunext.site'}
               </h1>
               <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                {authMode === 'unclaimed'
+                {backendAvailable === false
+                  ? `โดเมนนี้ทำงานแบบโฮสต์สแตติก กรุณายืนยันตัวตนด้วยบัญชี Google เจ้าของระบบ (${OWNER_ADMIN_EMAIL}) เพื่อเข้าจัดการหลังบ้าน`
+                  : authMode === 'unclaimed'
                   ? 'กำหนด Username และ Password สำหรับผู้ดูแลระบบเพื่อใช้งานหลังบ้าน (หรือตั้งค่าผ่าน ADMIN_USERNAME / ADMIN_PASSWORD ใน Secrets)'
                   : 'กรอก Username และ Password ของผู้ดูแลระบบเพื่อจัดการคำสั่งซื้อ ต่ออายุสิทธิ์ และตั้งค่าราคาเว็บแอป'}
               </p>
@@ -590,6 +640,95 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="py-6 flex items-center justify-center gap-2 text-xs text-slate-500">
                 <Loader2 className="w-4 h-4 animate-spin text-[#2563EB]" />
                 <span>กำลังตรวจสอบสถานะระบบ...</span>
+              </div>
+            ) : backendAvailable === false ? (
+              <div className="space-y-4">
+                {user && !firestoreAuthorized && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-slate-800 space-y-1"
+                  >
+                    <p className="font-semibold text-amber-900">
+                      บัญชี Google ปัจจุบัน ({user.email}) ไม่มีสิทธิ์ผู้ดูแลระบบ
+                    </p>
+                    <p className="text-slate-600">
+                      กรุณาเข้าสู่ระบบด้วยบัญชีเจ้าของ <span className="font-mono">{OWNER_ADMIN_EMAIL}</span>
+                    </p>
+                  </div>
+                )}
+
+                {googleAuthError && (
+                  <div
+                    role="alert"
+                    className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 space-y-2.5"
+                  >
+                    <p className="font-semibold">{googleAuthError.message}</p>
+                    {googleAuthError.code === 'auth/unauthorized-domain' && (
+                      <div className="pt-2 border-t border-red-200/80 space-y-2 text-slate-700">
+                        <p className="font-medium">วิธีปลดล็อกสำหรับโดเมนใหม่ ({currentHostname}):</p>
+                        <ol className="list-decimal list-inside space-y-1 text-[11px] leading-relaxed">
+                          <li>เปิดหน้า Firebase Console Authentication Settings</li>
+                          <li>ไปที่หัวข้อ Authorized domains แล้วกด Add domain</li>
+                          <li>วางโดเมนด้านล่างนี้แล้วบันทึก จากนั้นกดเข้าสู่ระบบอีกครั้ง</li>
+                        </ol>
+                        <div className="flex items-center gap-2">
+                          <code className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-red-200 font-mono text-[11px] text-slate-900 truncate">
+                            {currentHostname}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(currentHostname)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
+                          >
+                            <Copy className="w-3 h-3" />
+                            <span>{copiedKey === currentHostname ? 'คัดลอกแล้ว' : 'คัดลอก'}</span>
+                          </button>
+                        </div>
+                        <a
+                          href={firebaseAuthConsoleUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] hover:underline"
+                        >
+                          <span>เปิด Firebase Authorized domains</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      onClearGoogleAuthError();
+                      if (user && !firestoreAuthorized) {
+                        await onSignOut();
+                      }
+                      await onSignIn();
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors cursor-pointer"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    <span>
+                      {user && !firestoreAuthorized
+                        ? 'สลับบัญชี Google เจ้าของระบบ'
+                        : 'เข้าสู่ระบบด้วย Google เจ้าของระบบ'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onBackToStore}
+                    className="w-full py-2 text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                  >
+                    กลับไปหน้าร้านค้า
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-slate-500 text-center leading-relaxed pt-2 border-t border-slate-100">
+                  หากต้องการใช้หน้าล็อกอิน Username/Password ให้รันเซิร์ฟเวอร์ Node (<span className="font-mono">npm start</span>) บนโฮสต์พร้อมตั้งค่า <span className="font-mono">ADMIN_USERNAME</span>
+                </p>
               </div>
             ) : (
               <form onSubmit={handleCredentialSubmit} className="space-y-4">
@@ -767,7 +906,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div className="p-4 border-t border-slate-200 space-y-3">
           <div className="text-xs">
             <p className="text-slate-500">ผู้ดูแลระบบ</p>
-            <p className="font-semibold text-slate-900 truncate mt-0.5">{adminUsername}</p>
+            <p className="font-semibold text-slate-900 truncate mt-0.5">
+              {adminUsername || user?.displayName || OWNER_ADMIN_EMAIL}
+            </p>
             {user?.email && (
               <p className="text-[11px] text-slate-500 truncate mt-0.5">{user.email}</p>
             )}
@@ -783,7 +924,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </button>
             <button
               type="button"
-              onClick={onAdminSignOut}
+              onClick={handleDashboardLogout}
               className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
@@ -838,7 +979,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </button>
             <button
               type="button"
-              onClick={onAdminSignOut}
+              onClick={handleDashboardLogout}
               className="lg:hidden inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 cursor-pointer whitespace-nowrap"
               aria-label="ออกจากระบบ"
             >
@@ -879,28 +1020,69 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto space-y-6">
           {!firestoreAuthorized && (
-            <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-              <div className="space-y-0.5">
-                <p className="font-semibold text-slate-900">
-                  {user
-                    ? `บัญชี Google ปัจจุบัน (${user.email}) ไม่มีสิทธิ์อ่านฐานข้อมูลหลังบ้าน`
-                    : 'ยังไม่ได้เชื่อมต่อสิทธิ์ฐานข้อมูลคลาวด์ Firebase สำหรับผู้ดูแลระบบ'}
-                </p>
-                <p className="text-slate-600">
-                  กรุณายืนยันการเชื่อมต่อด้วยบัญชีเจ้าของ (<span className="font-mono">{OWNER_ADMIN_EMAIL}</span>) เพื่อโหลดคำสั่งซื้อ สลิป และสิทธิ์ License จริงแบบเรียลไทม์
-                </p>
+            <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-3 text-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-slate-900">
+                    {user
+                      ? `บัญชี Google ปัจจุบัน (${user.email}) ไม่มีสิทธิ์อ่านฐานข้อมูลหลังบ้าน`
+                      : 'ยังไม่ได้เชื่อมต่อสิทธิ์ฐานข้อมูลคลาวด์ Firebase สำหรับผู้ดูแลระบบ'}
+                  </p>
+                  <p className="text-slate-600">
+                    กรุณายืนยันการเชื่อมต่อด้วยบัญชีเจ้าของ (<span className="font-mono">{OWNER_ADMIN_EMAIL}</span>) เพื่อโหลดคำสั่งซื้อ สลิป และสิทธิ์ License จริงแบบเรียลไทม์
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    onClearGoogleAuthError();
+                    if (user) await onSignOut();
+                    await onSignIn();
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>{user ? 'สลับบัญชี Google เจ้าของ' : 'เชื่อมต่อฐานข้อมูลคลาวด์'}</span>
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (user) await onSignOut();
-                  await onSignIn();
-                }}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                <span>{user ? 'สลับบัญชี Google เจ้าของ' : 'เชื่อมต่อฐานข้อมูลคลาวด์'}</span>
-              </button>
+
+              {googleAuthError && (
+                <div
+                  role="alert"
+                  className="p-3.5 rounded-xl bg-white border border-red-200 text-red-800 space-y-2"
+                >
+                  <p className="font-semibold">{googleAuthError.message}</p>
+                  {googleAuthError.code === 'auth/unauthorized-domain' && (
+                    <div className="space-y-2 text-slate-700 pt-1.5 border-t border-slate-100">
+                      <p className="font-medium">
+                        วิธีแก้เมื่อย้ายขึ้นโดเมนจริง: เพิ่ม <span className="font-mono">{currentHostname}</span> ใน Firebase Authorized domains
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <code className="px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 font-mono text-[11px] text-slate-900">
+                          {currentHostname}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(currentHostname)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>{copiedKey === currentHostname ? 'คัดลอกแล้ว' : 'คัดลอกโดเมน'}</span>
+                        </button>
+                        <a
+                          href={firebaseAuthConsoleUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] hover:underline"
+                        >
+                          <span>ตั้งค่าใน Firebase Console</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
