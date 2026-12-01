@@ -1,0 +1,243 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable security primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'phratchayawit.sri@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin()
+        || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    // Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data, productId) {
+      return data.keys().hasAll([
+          'id', 'slug', 'name', 'tagline', 'category', 'techStack',
+          'baseAnnualPrice', 'description', 'highlights', 'specs', 'demoMetrics',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'slug', 'name', 'tagline', 'category', 'techStack',
+          'baseAnnualPrice', 'imageUrl', 'customPreviewType', 'badgeText',
+          'description', 'highlights', 'specs', 'demoMetrics',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == productId && data.id.size() <= 64
+        && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.tagline is string && data.tagline.size() >= 1 && data.tagline.size() <= 240
+        && data.category in ['งานทะเบียนและเช็คชื่อ', 'จัดตารางและบริหารสอน', 'กิจกรรมและเลือกตั้ง', 'วัดผลและเอกสาร']
+        && data.techStack is string && data.techStack.size() >= 1 && data.techStack.size() <= 100
+        && data.baseAnnualPrice is number && data.baseAnnualPrice >= 0 && data.baseAnnualPrice <= 1000000
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 300))
+        && (!('customPreviewType' in data) || (data.customPreviewType is string && data.customPreviewType.size() <= 40))
+        && (!('badgeText' in data) || (data.badgeText is string && data.badgeText.size() <= 40))
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 1500
+        && data.highlights is list && data.highlights.size() >= 1 && data.highlights.size() <= 12
+        && data.highlights[0] is string
+        && data.specs is list && data.specs.size() >= 1 && data.specs.size() <= 10
+        && data.specs[0] is map
+        && data.demoMetrics is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTaxInvoice(tax) {
+      return tax is map
+        && tax.keys().hasAll(['enabled', 'companyName', 'taxId', 'branch', 'address'])
+        && tax.keys().hasOnly(['enabled', 'companyName', 'taxId', 'branch', 'address'])
+        && tax.enabled is bool
+        && tax.companyName is string && tax.companyName.size() <= 200
+        && tax.taxId is string && tax.taxId.size() <= 20
+        && tax.branch is string && tax.branch.size() <= 100
+        && tax.address is string && tax.address.size() <= 300;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'orderNumber', 'ownerUid', 'customerName', 'customerEmail', 'customerPhone',
+          'paymentChannel', 'paymentChannelLabel', 'paymentDetail',
+          'subtotal', 'discount', 'vatAmount', 'totalAmount', 'status', 'items', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'orderNumber', 'ownerUid', 'customerName', 'customerEmail', 'customerPhone',
+          'paymentChannel', 'paymentChannelLabel', 'paymentDetail',
+          'subtotal', 'discount', 'vatAmount', 'totalAmount', 'status', 'items', 'taxInvoice', 'createdAt'
+        ])
+        && data.orderNumber is string && data.orderNumber.size() >= 6 && data.orderNumber.size() <= 32
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 150
+        && data.customerEmail is string && data.customerEmail.size() >= 3 && data.customerEmail.size() <= 200
+        && data.customerPhone is string && data.customerPhone.size() >= 6 && data.customerPhone.size() <= 30
+        && data.paymentChannel in ['promptpay', 'card', 'mobile_banking', 'ewallet', 'bank_transfer']
+        && data.paymentChannelLabel is string && data.paymentChannelLabel.size() <= 100
+        && data.paymentDetail is string && data.paymentDetail.size() <= 200
+        && data.subtotal is number && data.subtotal >= 0
+        && data.discount is number && data.discount >= 0
+        && data.vatAmount is number && data.vatAmount >= 0
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.status in ['ชำระเงินสำเร็จ', 'รอตรวจสอบสลิป', 'ยกเลิก']
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 20
+        && data.items[0] is map
+        && (!('taxInvoice' in data) || isValidTaxInvoice(data.taxInvoice))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLicense(data, keyId) {
+      return data.keys().hasAll([
+          'licenseKey', 'ownerUid', 'ownerEmail', 'productId', 'productName',
+          'planId', 'planName', 'activatedAt', 'expiresAt', 'lastOrderNumber', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'licenseKey', 'ownerUid', 'ownerEmail', 'productId', 'productName',
+          'planId', 'planName', 'activatedAt', 'expiresAt', 'lastOrderNumber', 'createdAt', 'updatedAt'
+        ])
+        && data.licenseKey is string && data.licenseKey == keyId && data.licenseKey.size() <= 64
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 200
+        && data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 64
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 120
+        && data.planId in ['teacher', 'school', 'multi_year']
+        && data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 120
+        && data.activatedAt is string && data.activatedAt.size() >= 10 && data.activatedAt.size() <= 40
+        && data.expiresAt is string && data.expiresAt.size() >= 10 && data.expiresAt.size() <= 40
+        && data.lastOrderNumber is string && data.lastOrderNumber.size() >= 6 && data.lastOrderNumber.size() <= 32
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Admin registry (read-only from client)
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && request.auth.uid == adminUid;
+      allow list, create, update, delete: if false;
+    }
+
+    // Public catalog of web apps (managed by owner admin)
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if true;
+      allow create: if isAdmin()
+        && isValidId(productId)
+        && isValidProduct(incoming(), productId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(productId)
+        && isValidProduct(incoming(), productId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // Users collection (PII isolated strictly to owner or admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrapAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Orders collection
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerUid == request.auth.uid || isBootstrapAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().orderNumber == existing().orderNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if false;
+    }
+
+    // Licenses collection (annual subscriptions + renewal updates + admin management)
+    match /licenses/{licenseKey} {
+      allow get: if isValidId(licenseKey) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerUid == request.auth.uid || isBootstrapAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(licenseKey)
+        && isValidLicense(incoming(), licenseKey)
+        && (incoming().ownerUid == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(licenseKey)
+        && isValidLicense(incoming(), licenseKey)
+        && incoming().licenseKey == existing().licenseKey
+        && incoming().productId == existing().productId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['planId', 'planName', 'expiresAt', 'lastOrderNumber', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(licenseKey);
+    }
+  }
+}

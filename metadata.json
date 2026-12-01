@@ -1,0 +1,6 @@
+{
+  "name": "edunext.site",
+  "description": "แพลตฟอร์มจำหน่ายเว็บแอปพลิเคชันคุณภาพสูงสำหรับการศึกษาและองค์กร พร้อมระบบชำระเงินครบทุกช่องทาง",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

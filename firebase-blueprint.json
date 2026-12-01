@@ -1,0 +1,311 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile linked to Firebase Auth UID",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified user email address",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of user creation"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile update"
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "WebAppProduct": {
+      "title": "WebAppProduct",
+      "description": "Annual subscription web application listed on edunext.site",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slug": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "tagline": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "งานทะเบียนและเช็คชื่อ",
+            "จัดตารางและบริหารสอน",
+            "กิจกรรมและเลือกตั้ง",
+            "วัดผลและเอกสาร"
+          ],
+          "maxLength": 60
+        },
+        "techStack": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "baseAnnualPrice": {
+          "type": "number"
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "customPreviewType": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "badgeText": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "highlights": {
+          "type": "array"
+        },
+        "specs": {
+          "type": "array"
+        },
+        "demoMetrics": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "slug",
+        "name",
+        "tagline",
+        "category",
+        "techStack",
+        "baseAnnualPrice",
+        "description",
+        "highlights",
+        "specs",
+        "demoMetrics",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Completed annual subscription or license renewal order",
+      "type": "object",
+      "properties": {
+        "orderNumber": {
+          "type": "string",
+          "description": "Unique order identifier",
+          "maxLength": 32,
+          "pattern": "^EN-[0-9]{6}-[0-9]{4}$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the buyer",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "customerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "customerPhone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "paymentChannel": {
+          "type": "string",
+          "enum": ["promptpay", "card", "mobile_banking", "ewallet", "bank_transfer"],
+          "maxLength": 32
+        },
+        "paymentChannelLabel": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "paymentDetail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "subtotal": {
+          "type": "number"
+        },
+        "discount": {
+          "type": "number"
+        },
+        "vatAmount": {
+          "type": "number"
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ชำระเงินสำเร็จ", "รอตรวจสอบสลิป", "ยกเลิก"],
+          "maxLength": 40
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list of purchased subscriptions (max 20)"
+        },
+        "taxInvoice": {
+          "type": "object",
+          "description": "Optional corporate tax invoice details"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orderNumber",
+        "ownerUid",
+        "customerName",
+        "customerEmail",
+        "customerPhone",
+        "paymentChannel",
+        "paymentChannelLabel",
+        "paymentDetail",
+        "subtotal",
+        "discount",
+        "vatAmount",
+        "totalAmount",
+        "status",
+        "items",
+        "createdAt"
+      ]
+    },
+    "ActiveLicense": {
+      "title": "ActiveLicense",
+      "description": "Active annual web application license with renewal tracking",
+      "type": "object",
+      "properties": {
+        "licenseKey": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "productId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "planId": {
+          "type": "string",
+          "enum": ["teacher", "school", "multi_year"],
+          "maxLength": 32
+        },
+        "planName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "activatedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "expiresAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "lastOrderNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "licenseKey",
+        "ownerUid",
+        "ownerEmail",
+        "productId",
+        "productName",
+        "planId",
+        "planName",
+        "activatedAt",
+        "expiresAt",
+        "lastOrderNumber",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile document"
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/WebAppProduct" },
+      "description": "Publicly readable catalog managed by storefront owner"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Orders readable by buyer UID or storefront owner"
+    },
+    "/licenses/{licenseKey}": {
+      "schema": { "$ref": "#/entities/ActiveLicense" },
+      "description": "Active annual licenses readable by buyer UID or storefront owner"
+    }
+  }
+}
