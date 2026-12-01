@@ -1,5 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { User } from 'firebase/auth';
+import {
+  EmailAuthProvider,
+  User,
+  linkWithCredential,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  updatePassword,
+} from 'firebase/auth';
 import {
   AlertCircle,
   ArrowLeft,
@@ -28,6 +35,7 @@ import {
   X,
 } from 'lucide-react';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { auth } from '../lib/firebase';
 import { SUBSCRIPTION_PLANS, WEB_APP_PRODUCTS } from '../data/apps';
 import {
   OWNER_ADMIN_EMAIL,
@@ -96,6 +104,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [authFormError, setAuthFormError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [providerNotEnabled, setProviderNotEnabled] = useState(false);
+  const [needsEmailVerify, setNeedsEmailVerify] = useState(false);
+  const [verificationSent, setVerificationSent] = useState(false);
+
+  // Set/Change Firebase Email/Password modal for static domain Username/Password login
+  const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
+  const [newOwnerPassword, setNewOwnerPassword] = useState('');
+  const [confirmNewOwnerPassword, setConfirmNewOwnerPassword] = useState('');
+  const [passwordModalError, setPasswordModalError] = useState<string | null>(null);
+  const [passwordModalBusy, setPasswordModalBusy] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -220,16 +238,72 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return () => unsub();
   }, [isAuthenticated, firestoreAuthorized]);
 
+  const signInWithFirebaseUsernamePassword = async (usernameInput: string, passwordInput: string) => {
+    const trimmed = usernameInput.trim();
+    const resolvedEmail =
+      trimmed.toLowerCase() === 'admin'
+        ? OWNER_ADMIN_EMAIL
+        : trimmed.includes('@')
+        ? trimmed
+        : '';
+
+    if (!resolvedEmail) {
+      setAuthFormError('บนโฮสต์แบบสแตติก กรุณาใช้ Username "admin" หรืออีเมลเจ้าของระบบ');
+      return;
+    }
+
+    try {
+      const cred = await signInWithEmailAndPassword(auth, resolvedEmail, passwordInput);
+      if (cred.user.email?.toLowerCase() !== OWNER_ADMIN_EMAIL.toLowerCase()) {
+        await onSignOut();
+        setAuthFormError(`บัญชีนี้ไม่มีสิทธิ์ผู้ดูแลระบบ (รองรับเฉพาะ ${OWNER_ADMIN_EMAIL})`);
+        return;
+      }
+      if (!cred.user.emailVerified) {
+        setNeedsEmailVerify(true);
+        setAuthFormError('บัญชีนี้ยังไม่ได้ยืนยันอีเมล กรุณากดส่งลิงก์ยืนยันอีเมลด้านล่าง');
+        return;
+      }
+      setNeedsEmailVerify(false);
+      setProviderNotEnabled(false);
+      setLoginPassword('');
+      setLoginConfirmPassword('');
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      if (code === 'auth/operation-not-allowed') {
+        setProviderNotEnabled(true);
+        setAuthFormError('ยังไม่ได้เปิดใช้งาน Email/Password ใน Firebase Authentication');
+      } else if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/user-not-found' ||
+        code === 'auth/wrong-password'
+      ) {
+        setAuthFormError(
+          'Username หรือ Password ไม่ถูกต้อง (หากเพิ่งใช้งานครั้งแรกบนโดเมนสแตติก กรุณายืนยัน Google เจ้าของ 1 ครั้งเพื่อตั้งรหัสผ่าน)'
+        );
+      } else if (code === 'auth/too-many-requests') {
+        setAuthFormError('ลองเข้าสู่ระบบผิดพลาดเกินจำนวนที่กำหนด กรุณารอสักครู่แล้วลองใหม่');
+      } else {
+        setAuthFormError('ไม่สามารถเข้าสู่ระบบได้ กรุณาตรวจสอบข้อมูลแล้วลองใหม่อีกครั้ง');
+      }
+    }
+  };
+
   const handleCredentialSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthFormError(null);
+    setProviderNotEnabled(false);
+    setNeedsEmailVerify(false);
 
     if (!loginUsername.trim() || !loginPassword) {
       setAuthFormError('กรุณากรอก Username และ Password ให้ครบถ้วน');
       return;
     }
 
-    if (authMode === 'unclaimed') {
+    if (backendAvailable !== false && authMode === 'unclaimed') {
       if (loginPassword.length < 6) {
         setAuthFormError('Password ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
         return;
@@ -242,6 +316,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
     setAuthSubmitting(true);
     try {
+      if (backendAvailable === false) {
+        await signInWithFirebaseUsernamePassword(loginUsername, loginPassword);
+        return;
+      }
+
       const endpoint = authMode === 'unclaimed' ? '/api/admin/setup' : '/api/admin/login';
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -254,7 +333,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const contentType = response.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
         setBackendAvailable(false);
-        setAuthFormError('โฮสต์นี้ไม่ได้รันเซิร์ฟเวอร์ตรวจสอบรหัสผ่าน กรุณาเข้าสู่ระบบด้วยบัญชี Google เจ้าของด้านล่าง');
+        await signInWithFirebaseUsernamePassword(loginUsername, loginPassword);
         return;
       }
       const data = await response.json();
@@ -267,14 +346,63 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (data.mode) setAuthMode(data.mode);
       onAdminAuthSuccess(data.token, data.username);
     } catch {
-      setAuthFormError('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ตรวจสอบสิทธิ์ได้ กรุณาตรวจสอบว่าเซิร์ฟเวอร์ทำงานอยู่');
+      setBackendAvailable(false);
+      await signInWithFirebaseUsernamePassword(loginUsername, loginPassword);
     } finally {
       setAuthSubmitting(false);
     }
   };
 
+  const handleSaveOwnerPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordModalError(null);
+    if (!user || !user.email) {
+      setPasswordModalError('กรุณาเชื่อมต่อบัญชี Google เจ้าของก่อนตั้งรหัสผ่าน');
+      return;
+    }
+    if (newOwnerPassword.length < 6) {
+      setPasswordModalError('Password ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+      return;
+    }
+    if (newOwnerPassword !== confirmNewOwnerPassword) {
+      setPasswordModalError('ยืนยัน Password ไม่ตรงกัน');
+      return;
+    }
+    setPasswordModalBusy(true);
+    try {
+      const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
+      if (hasPasswordProvider) {
+        await updatePassword(user, newOwnerPassword);
+      } else {
+        const cred = EmailAuthProvider.credential(user.email, newOwnerPassword);
+        await linkWithCredential(user, cred);
+      }
+      setNewOwnerPassword('');
+      setConfirmNewOwnerPassword('');
+      setIsPasswordModalOpen(false);
+      notify('บันทึกรหัสผ่านสำหรับการเข้าสู่ระบบ (Username: admin) เรียบร้อยแล้ว');
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      if (code === 'auth/operation-not-allowed') {
+        setPasswordModalError(
+          'กรุณาเปิดใช้งาน Email/Password ใน Firebase Console → Authentication → Sign-in method ก่อนบันทึก'
+        );
+      } else if (code === 'auth/requires-recent-login') {
+        setPasswordModalError('กรุณาออกจากระบบแล้วเชื่อมต่อ Google ใหม่อีกครั้งก่อนเปลี่ยนรหัสผ่าน');
+      } else {
+        setPasswordModalError('ไม่สามารถบันทึกรหัสผ่านได้ กรุณาลองใหม่อีกครั้ง');
+      }
+    } finally {
+      setPasswordModalBusy(false);
+    }
+  };
+
   const currentHostname = typeof window !== 'undefined' ? window.location.hostname : 'edunext.site';
   const firebaseAuthConsoleUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+  const firebaseProvidersConsoleUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 
   const handleDashboardLogout = async () => {
     if (backendAvailable === false) {
@@ -594,8 +722,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     { id: 'catalog', label: 'จัดการเว็บแอป', icon: Layers },
   ];
 
-  // Admin Authentication Gate (Node Server Username/Password OR Verified Owner Google Auth on static domains)
+  // Unified Username & Password Gate (works on both Node server.ts and static domain hosting via Firebase)
   if (!isAuthenticated) {
+    const showConfirmField = backendAvailable === true && authMode === 'unclaimed';
+
     return (
       <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
         <header className="bg-white border-b border-slate-200 px-4 sm:px-8 h-16 flex items-center justify-between">
@@ -621,16 +751,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <ShieldCheck className="w-6 h-6" />
               </div>
               <h1 className="text-lg font-bold text-slate-900">
-                {backendAvailable === false
-                  ? 'เข้าสู่ระบบผู้ดูแลด้วยบัญชีเจ้าของ'
-                  : authMode === 'unclaimed'
+                {showConfirmField
                   ? 'ตั้งค่าบัญชีเข้าสู่ระบบหลังบ้านครั้งแรก'
                   : 'เข้าสู่ระบบจัดการ edunext.site'}
               </h1>
               <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                {backendAvailable === false
-                  ? `โดเมนนี้ทำงานแบบโฮสต์สแตติก กรุณายืนยันตัวตนด้วยบัญชี Google เจ้าของระบบ (${OWNER_ADMIN_EMAIL}) เพื่อเข้าจัดการหลังบ้าน`
-                  : authMode === 'unclaimed'
+                {showConfirmField
                   ? 'กำหนด Username และ Password สำหรับผู้ดูแลระบบเพื่อใช้งานหลังบ้าน (หรือตั้งค่าผ่าน ADMIN_USERNAME / ADMIN_PASSWORD ใน Secrets)'
                   : 'กรอก Username และ Password ของผู้ดูแลระบบเพื่อจัดการคำสั่งซื้อ ต่ออายุสิทธิ์ และตั้งค่าราคาเว็บแอป'}
               </p>
@@ -640,95 +766,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="py-6 flex items-center justify-center gap-2 text-xs text-slate-500">
                 <Loader2 className="w-4 h-4 animate-spin text-[#2563EB]" />
                 <span>กำลังตรวจสอบสถานะระบบ...</span>
-              </div>
-            ) : backendAvailable === false ? (
-              <div className="space-y-4">
-                {user && !firestoreAuthorized && (
-                  <div
-                    role="alert"
-                    className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-slate-800 space-y-1"
-                  >
-                    <p className="font-semibold text-amber-900">
-                      บัญชี Google ปัจจุบัน ({user.email}) ไม่มีสิทธิ์ผู้ดูแลระบบ
-                    </p>
-                    <p className="text-slate-600">
-                      กรุณาเข้าสู่ระบบด้วยบัญชีเจ้าของ <span className="font-mono">{OWNER_ADMIN_EMAIL}</span>
-                    </p>
-                  </div>
-                )}
-
-                {googleAuthError && (
-                  <div
-                    role="alert"
-                    className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 space-y-2.5"
-                  >
-                    <p className="font-semibold">{googleAuthError.message}</p>
-                    {googleAuthError.code === 'auth/unauthorized-domain' && (
-                      <div className="pt-2 border-t border-red-200/80 space-y-2 text-slate-700">
-                        <p className="font-medium">วิธีปลดล็อกสำหรับโดเมนใหม่ ({currentHostname}):</p>
-                        <ol className="list-decimal list-inside space-y-1 text-[11px] leading-relaxed">
-                          <li>เปิดหน้า Firebase Console Authentication Settings</li>
-                          <li>ไปที่หัวข้อ Authorized domains แล้วกด Add domain</li>
-                          <li>วางโดเมนด้านล่างนี้แล้วบันทึก จากนั้นกดเข้าสู่ระบบอีกครั้ง</li>
-                        </ol>
-                        <div className="flex items-center gap-2">
-                          <code className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-red-200 font-mono text-[11px] text-slate-900 truncate">
-                            {currentHostname}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(currentHostname)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
-                          >
-                            <Copy className="w-3 h-3" />
-                            <span>{copiedKey === currentHostname ? 'คัดลอกแล้ว' : 'คัดลอก'}</span>
-                          </button>
-                        </div>
-                        <a
-                          href={firebaseAuthConsoleUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] hover:underline"
-                        >
-                          <span>เปิด Firebase Authorized domains</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className="space-y-2.5">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      onClearGoogleAuthError();
-                      if (user && !firestoreAuthorized) {
-                        await onSignOut();
-                      }
-                      await onSignIn();
-                    }}
-                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors cursor-pointer"
-                  >
-                    <LogIn className="w-4 h-4" />
-                    <span>
-                      {user && !firestoreAuthorized
-                        ? 'สลับบัญชี Google เจ้าของระบบ'
-                        : 'เข้าสู่ระบบด้วย Google เจ้าของระบบ'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onBackToStore}
-                    className="w-full py-2 text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
-                  >
-                    กลับไปหน้าร้านค้า
-                  </button>
-                </div>
-
-                <p className="text-[11px] text-slate-500 text-center leading-relaxed pt-2 border-t border-slate-100">
-                  หากต้องการใช้หน้าล็อกอิน Username/Password ให้รันเซิร์ฟเวอร์ Node (<span className="font-mono">npm start</span>) บนโฮสต์พร้อมตั้งค่า <span className="font-mono">ADMIN_USERNAME</span>
-                </p>
               </div>
             ) : (
               <form onSubmit={handleCredentialSubmit} className="space-y-4">
@@ -751,7 +788,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         setLoginUsername(e.target.value);
                         setAuthFormError(null);
                       }}
-                      placeholder="กรอก Username ผู้ดูแลระบบ"
+                      placeholder={
+                        backendAvailable === false
+                          ? `admin หรือ ${OWNER_ADMIN_EMAIL}`
+                          : 'กรอก Username ผู้ดูแลระบบ'
+                      }
                       className="w-full pl-10 pr-4 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#2563EB]"
                     />
                   </div>
@@ -769,7 +810,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <input
                       id="admin-login-password"
                       type={showPassword ? 'text' : 'password'}
-                      autoComplete={authMode === 'unclaimed' ? 'new-password' : 'current-password'}
+                      autoComplete={showConfirmField ? 'new-password' : 'current-password'}
                       required
                       value={loginPassword}
                       onChange={(e) => {
@@ -777,7 +818,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         setAuthFormError(null);
                       }}
                       placeholder={
-                        authMode === 'unclaimed'
+                        showConfirmField
                           ? 'ตั้งรหัสผ่านอย่างน้อย 6 ตัวอักษร'
                           : 'กรอกรหัสผ่าน'
                       }
@@ -794,7 +835,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
 
-                {authMode === 'unclaimed' && (
+                {showConfirmField && (
                   <div>
                     <label
                       htmlFor="admin-login-confirm-password"
@@ -824,9 +865,102 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 {authFormError && (
                   <div
                     role="alert"
-                    className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700"
+                    className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700 space-y-2"
                   >
-                    {authFormError}
+                    <p>{authFormError}</p>
+
+                    {providerNotEnabled && (
+                      <div className="pt-2 border-t border-red-200/80 text-slate-700 space-y-1.5 font-normal">
+                        <p className="font-semibold text-slate-900">วิธีเปิดใช้งาน Username/Password บนโฮสต์นี้:</p>
+                        <ol className="list-decimal list-inside space-y-1 text-[11px]">
+                          <li>เปิด Firebase Console → Authentication → Sign-in method</li>
+                          <li>กดเลือก Email/Password แล้วเปิด Enable จากนั้นกด Save</li>
+                        </ol>
+                        <a
+                          href={firebaseProvidersConsoleUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] hover:underline"
+                        >
+                          <span>เปิดหน้าตั้งค่า Sign-in method</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    )}
+
+                    {needsEmailVerify && user && (
+                      <div className="pt-2 border-t border-red-200/80 space-y-2 font-normal">
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await sendEmailVerification(user);
+                                setVerificationSent(true);
+                              } catch {
+                                setAuthFormError('ส่งอีเมลยืนยันไม่สำเร็จ กรุณารอสักครู่แล้วลองใหม่');
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-[#2563EB] text-white text-[11px] font-semibold cursor-pointer"
+                          >
+                            ส่งลิงก์ยืนยันไปยัง {user.email}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await user.reload();
+                              if (auth.currentUser?.emailVerified) {
+                                setNeedsEmailVerify(false);
+                                setAuthFormError(null);
+                              } else {
+                                setAuthFormError('ยังไม่พบการกดยืนยันลิงก์ในอีเมล กรุณาตรวจสอบกล่องจดหมายแล้วลองใหม่');
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                          >
+                            ยืนยันแล้ว ตรวจสอบอีกครั้ง
+                          </button>
+                        </div>
+                        {verificationSent && (
+                          <p className="text-[11px] text-emerald-700 font-medium">
+                            ส่งลิงก์ยืนยันไปยังอีเมลแล้ว กรุณาคลิกลิงก์ในอีเมลแล้วกดปุ่มตรวจสอบอีกครั้ง
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {backendAvailable === false && googleAuthError && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-slate-800 space-y-2"
+                  >
+                    <p className="font-semibold text-amber-900">{googleAuthError.message}</p>
+                    {googleAuthError.code === 'auth/unauthorized-domain' && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <code className="px-2 py-1 rounded bg-white border border-amber-200 font-mono text-[11px]">
+                          {currentHostname}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(currentHostname)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white border border-slate-200 text-[11px] font-semibold cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>{copiedKey === currentHostname ? 'คัดลอกแล้ว' : 'คัดลอก'}</span>
+                        </button>
+                        <a
+                          href={firebaseAuthConsoleUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] hover:underline"
+                        >
+                          <span>เพิ่มใน Firebase</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -842,9 +976,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <LogIn className="w-4 h-4" />
                     )}
                     <span>
-                      {authMode === 'unclaimed' ? 'บันทึกและเข้าสู่ระบบหลังบ้าน' : 'เข้าสู่ระบบ'}
+                      {showConfirmField ? 'บันทึกและเข้าสู่ระบบหลังบ้าน' : 'เข้าสู่ระบบ'}
                     </span>
                   </button>
+
+                  {backendAvailable === false && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        onClearGoogleAuthError();
+                        if (user && !firestoreAuthorized) {
+                          await onSignOut();
+                        }
+                        await onSignIn();
+                        if (
+                          auth.currentUser?.emailVerified &&
+                          auth.currentUser.email?.toLowerCase() === OWNER_ADMIN_EMAIL.toLowerCase()
+                        ) {
+                          setIsPasswordModalOpen(true);
+                        }
+                      }}
+                      className="w-full py-2 text-xs font-medium text-[#2563EB] hover:underline cursor-pointer"
+                    >
+                      ตั้งรหัสผ่านครั้งแรกด้วยบัญชี Google เจ้าของ ({OWNER_ADMIN_EMAIL})
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={onBackToStore}
@@ -914,6 +1071,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             )}
           </div>
           <div className="flex flex-col gap-2">
+            {firestoreAuthorized && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPasswordModalError(null);
+                  setIsPasswordModalOpen(true);
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5 text-[#2563EB]" />
+                <span>ตั้ง/เปลี่ยนรหัสผ่าน</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onBackToStore}
@@ -2175,6 +2345,88 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               >
                 {busyId === 'save-product' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>บันทึกข้อมูลเว็บแอป</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Set/Change Owner Password for Username/Password Login */}
+      {isPasswordModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSaveOwnerPassword}
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden my-auto"
+          >
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900">
+                ตั้งรหัสผ่านสำหรับเข้าสู่ระบบหลังบ้าน
+              </h2>
+              <button
+                type="button"
+                onClick={() => setIsPasswordModalOpen(false)}
+                className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4 text-xs">
+              <p className="text-slate-600 leading-relaxed">
+                ตั้งรหัสผ่านสำหรับบัญชีเจ้าของ (<span className="font-mono">{OWNER_ADMIN_EMAIL}</span>)
+                เพื่อให้สามารถล็อกอินบนโดเมนจริงด้วย Username <span className="font-mono font-semibold">admin</span> และรหัสผ่านนี้ได้ทันที
+              </p>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Password ใหม่ (อย่างน้อย 6 ตัวอักษร)
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={newOwnerPassword}
+                  onChange={(e) => setNewOwnerPassword(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  ยืนยัน Password ใหม่
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={confirmNewOwnerPassword}
+                  onChange={(e) => setConfirmNewOwnerPassword(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+              {passwordModalError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 font-medium"
+                >
+                  {passwordModalError}
+                </div>
+              )}
+            </div>
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsPasswordModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                disabled={passwordModalBusy}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+              >
+                {passwordModalBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>บันทึกรหัสผ่าน</span>
               </button>
             </div>
           </form>
